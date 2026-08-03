@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { CATALOG } from '@kortix/llm-catalog';
 
 import { resolveCatalogUpstream } from './provider-registry';
 
@@ -23,12 +24,49 @@ describe('runtime catalog provider resolution', () => {
     });
   });
 
+  // models.dev publishes NO `api` for the `anthropic` entry itself, so this
+  // provider — and ONLY this one — resolves through the ANTHROPIC_BASE_URL
+  // fallback. Pins that the fix below never moves genuine Anthropic traffic.
   test('resolves Anthropic with its native transport', () => {
+    expect(CATALOG.providers.find((p) => p.id === 'anthropic')?.api).toBeFalsy();
     expect(resolveCatalogUpstream('anthropic')).toMatchObject({
       kind: 'anthropic',
       envVar: 'ANTHROPIC_API_KEY',
       baseUrl: 'https://api.anthropic.com/v1',
     });
+  });
+
+  // Regression coverage (2026-08-03 defect report): `minimax-coding-plan/
+  // MiniMax-M3` failed every turn with upstream 401 `invalid x-api-key` and
+  // an Anthropic-format `request_id` (req_011C…), against a key that answers
+  // 200 on api.minimax.io. Cause: this resolver pinned the WHOLE
+  // `kind === 'anthropic'` class to ANTHROPIC_BASE_URL and never read the
+  // provider's own catalog `api`, so a valid MiniMax key was presented to
+  // api.anthropic.com. `kind` comes from the models.dev `npm` field, which
+  // names a wire protocol, not a host.
+  test('resolves an Anthropic-compatible third party to its OWN catalog host, not api.anthropic.com', () => {
+    expect(resolveCatalogUpstream('minimax-coding-plan')).toMatchObject({
+      kind: 'anthropic',
+      envVar: 'MINIMAX_API_KEY',
+      baseUrl: 'https://api.minimax.io/anthropic/v1',
+    });
+  });
+
+  // The defect was class-wide, so the guard is class-wide: every catalogued
+  // provider that publishes an `api` must resolve to exactly that host, for
+  // every kind. A future catalog entry on `@ai-sdk/anthropic` (or any other
+  // package) is covered the day it lands, with no new test.
+  test('every catalogued provider with an `api` resolves to exactly that host', () => {
+    const mismatched = CATALOG.providers
+      .filter((provider) => Boolean(provider.api))
+      .map((provider) => ({ id: provider.id, upstream: resolveCatalogUpstream(provider.id) }))
+      .filter(({ upstream }) => upstream !== null && upstream.kind !== 'bedrock')
+      .filter(({ id, upstream }) => {
+        const provider = CATALOG.providers.find((p) => p.id === id);
+        return (upstream as { baseUrl: string }).baseUrl !== provider?.api;
+      })
+      .map(({ id }) => id);
+    expect(mismatched).toEqual([]);
   });
 
   // Bedrock is a STANDALONE BYOK provider (not the cloud-only managed/credits

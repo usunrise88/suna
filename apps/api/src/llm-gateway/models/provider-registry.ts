@@ -16,6 +16,10 @@ const BASE_URL_FALLBACKS: Record<string, string> = {
   togetherai: 'https://api.together.xyz/v1',
 };
 
+// Fallback ONLY — never an override. models.dev publishes no `api` field for
+// the `anthropic` provider entry itself, so this supplies the host for that one
+// provider. Every OTHER `kind: 'anthropic'` provider (see the baseUrl
+// resolution below) carries its own `api` and must keep it.
 const ANTHROPIC_BASE_URL = 'https://api.anthropic.com/v1';
 
 // The project-secret name a BYOK Bedrock user connects their long-lived Bedrock
@@ -68,8 +72,19 @@ export function resolveCatalogUpstream(providerId: string): CatalogUpstream | nu
     return { envVar: BEDROCK_BYOK_ENV_VAR, kind, npm: provider.npm ?? undefined };
   }
 
+  // The catalog's own `api` wins for EVERY kind, `anthropic` included. `kind`
+  // is derived from the models.dev `npm` field (providerKindForNpm), so it
+  // names a WIRE PROTOCOL, not a host: models.dev lists 8 providers on
+  // `@ai-sdk/anthropic`, and 7 of them are Anthropic-COMPATIBLE third parties
+  // with their own hosts (minimax, minimax-cn, minimax-coding-plan,
+  // minimax-cn-coding-plan, kimi-for-coding, freemodel, subconscious).
+  // Pinning the whole kind to ANTHROPIC_BASE_URL sent every one of those
+  // providers' keys to api.anthropic.com, which answers 401 `invalid
+  // x-api-key` — a valid key, simply presented to the wrong upstream.
   const baseUrl =
-    kind === 'anthropic' ? ANTHROPIC_BASE_URL : provider.api || BASE_URL_FALLBACKS[providerId];
+    kind === 'anthropic'
+      ? provider.api || ANTHROPIC_BASE_URL
+      : provider.api || BASE_URL_FALLBACKS[providerId];
   const envVar = provider.env?.[0];
   if (!baseUrl || !envVar) return null;
 
